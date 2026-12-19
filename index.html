@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<>
+<head>
+<title>My Website</title>
+</head>
+<body>
+import { chromium } from "playwright";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const searches = [
+  "Africa banks",
+  "Asia banks",
+  "Europe banks",
+  "North America banks",
+  "South America banks",
+  "Oceania banks",
+];
+
+async function askInBrowser(page, query) {
+  await page.evaluate((searchText) => {
+    delete window.__searchChoice;
+
+    const panel = document.createElement("div");
+    panel.style.cssText =
+      "position:fixed;z-index:999999;right:20px;bottom:20px;" +
+      "background:white;color:black;border:2px solid black;" +
+      "padding:16px;font:16px Arial";
+
+    const label = document.createElement("p");
+    label.textContent = `Review: ${searchText}`;
+
+    const approve = document.createElement("button");
+    approve.textContent = "Approve";
+    approve.onclick = () => {
+      window.__searchChoice = "approve";
+      panel.remove();
+    };
+
+    const next = document.createElement("button");
+    next.textContent = "Continue";
+    next.style.marginLeft = "8px";
+    next.onclick = () => {
+      window.__searchChoice = "continue";
+      panel.remove();
+    };
+
+    panel.append(label, approve, next);
+    document.body.appendChild(panel);
+  }, query);
+
+  await page.waitForFunction(() => window.__searchChoice);
+  return page.evaluate(() => window.__searchChoice);
+}
+
+async function main() {
+  const profile = await mkdtemp(path.join(os.tmpdir(), "bank-search-"));
+  let browser;
+
+  try {
+    browser = await chromium.launchPersistentContext(profile, {
+      headless: false,
+    });
+
+    const page = await browser.newPage();
+    console.log("Public searches only. No PINs or financial actions.");
+
+    for (const query of searches) {
+      const url = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+
+      try {
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+      } catch (error) {
+        console.error(`Search failed for "${query}": ${error.message}`);
+      }
+
+      const choice = await askInBrowser(page, query);
+
+      if (choice === "approve") {
+        console.log(`Approved local review: ${query}`);
+        break;
+      }
+
+      console.log(`Continuing after: ${query}`);
+    }
+  } finally {
+    if (browser) await browser.close();
+
+    try {
+      await rm(profile, { recursive: true, force: true });
+      console.log("Temporary browser data removed.");
+    } catch (error) {
+      console.error(`Could not remove temporary data: ${error.message}`);
+      console.log("Manually clear Chrome history via chrome://settings/clearBrowserData");
+    }
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""Single-file Streamlit personal dashboard demo.
+
+Run with: streamlit run personal_dashboard.py
+
+Wallet, security, location-sharing, and assistant features are simulations only.
+"""
+
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+try:
+    import streamlit as st
+except ImportError as exc:
+    raise SystemExit(
+        "Install Streamlit with `python -m pip install streamlit`, "
+        "then run `streamlit run personal_dashboard.py`."
+    ) from exc
+
+
+APP_VERSION = "0.1.0-demo"
+CURRENCIES = ("USD", "EUR", "GBP", "JPY", "CAD", "AUD")
+DEMO_SIGNATURES = ("malware", "phishing", "credential-stealer")
+SAMPLE_LOCATIONS = (
+    "Amsterdam, Netherlands",
+    "London, United Kingdom",
+    "New York, United States",
+    "Paris, France",
+    "Singapore",
+    "Sydney, Australia",
+    "Tokyo, Japan",
+)
+
+
+def assistant_answer(question: str) -> str:
+    """Return a short offline hint; this is not a connected AI service."""
+    prompt = question.casefold()
+    if any(word in prompt for word in ("wallet", "transfer", "withdraw", "currency")):
+        return "Open Wallet to make a simulated demo transaction. No real funds move."
+    if any(word in prompt for word in ("location", "share", "hide", "place")):
+        return "Use Locations to search sample places. Sharing is off until you opt in."
+    if any(word in prompt for word in ("security", "scan", "approve", "decline")):
+        return "Run the demo scan first. A clear result still requires your approval."
+    if any(word in prompt for word in ("track", "task", "todo", "remind")):
+        return "Open Tracker to add an item and mark it complete when you are done."
+    if any(word in prompt for word in ("update", "upgrade", "settings")):
+        return "Open Settings to review update preferences and the demo version."
+    return "I can help with Wallet, Locations, Security, Tracker, or Settings."
+
+
+def scan_demo_text(sample: str) -> list[str]:
+    """Match demo markers only; this is not a real security verdict."""
+    normalized = sample.casefold()
+    return [marker for marker in DEMO_SIGNATURES if marker in normalized]
+
+
+def render_assistant(section: str) -> None:
+    st.subheader("Offline assistant")
+    st.caption("A local demo helper, not a connected AI model.")
+    with st.form(f"assistant_form_{section}"):
+        question = st.text_input(
+            "Ask for help",
+            key=f"assistant_question_{section}",
+            placeholder="For example: How do I share a location?",
+        )
+        submitted = st.form_submit_button("Ask")
+    if submitted:
+        if question.strip():
+            st.info(assistant_answer(question))
+        else:
+            st.warning("Enter a question first.")
+
+
+def init_state() -> None:
+    defaults: dict[str, Any] = {
+        "balances": {currency: Decimal("100.00") for currency in CURRENCIES},
+        "transactions": [],
+        "tracker_items": [],
+        "scan_result": None,
+        "scan_approved": False,
+        "location_sharing": False,
+        "shared_location": "",
+        "shared_with": "",
+        "auto_update_checks": True,
+        "upgrade_notifications": True,
+        "latest_update_check": None,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def record_transaction(
+    kind: str, currency: str, amount: Decimal, destination: str = ""
+) -> None:
+    balances = st.session_state["balances"]
+    if kind == "Deposit":
+        balances[currency] += amount
+    elif kind in ("Transfer", "Withdraw"):
+        if amount > balances[currency]:
+            raise ValueError(f"Not enough {currency} in this demo wallet.")
+        balances[currency] -= amount
+    else:
+        raise ValueError("Choose a supported transaction type.")
+
+    st.session_state["transactions"].insert(
+        0,
+        {
+            "kind": kind,
+            "currency": currency,
+            "amount": amount,
+            "destination": destination,
+        },
+    )
+
+
+def page_overview() -> None:
+    st.title("Personal dashboard")
+    st.caption("A local prototype — financial and location features are simulations.")
+    st.info("No real payments are made, device location is not collected, and no data is shared.")
+
+    balances = st.session_state["balances"]
+    st.subheader("Demo wallet balances")
+    columns = st.columns(3)
+    for index, currency in enumerate(CURRENCIES):
+        columns[index % len(columns)].metric(currency, f"{balances[currency]:,.2f}")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Security")
+        if st.session_state["scan_approved"]:
+            st.success("The latest clear demo scan was explicitly approved.")
+        elif st.session_state["scan_result"] is not None:
+            st.warning("A scan needs review. Open Security to continue.")
+        else:
+            st.write("No demo scan has been run yet.")
+
+    with right:
+        st.subheader("Location sharing")
+        if st.session_state["location_sharing"]:
+            st.success(f"Demo sharing is on for {st.session_state['shared_location']}.")
+        else:
+            st.write("Location sharing is off.")
+
+    st.subheader("Tracker")
+    active = [item for item in st.session_state["tracker_items"] if not item["done"]]
+    st.write(f"{len(active)} active item(s)")
+    render_assistant("overview")
+
+
+def page_security() -> None:
+    st.title("Security scanner demo")
+    st.warning(
+        "This is not a real antivirus or security scanner. It checks for a few "
+        "demo text markers and cannot establish that something is safe."
+    )
+    sample = st.text_area(
+        "Text to check",
+        placeholder="Enter sample text to run the local demo check.",
+        help="Do not paste passwords, private information, or real files here.",
+    )
+
+    if st.button("Scan sample text"):
+        matches = scan_demo_text(sample)
+        st.session_state["scan_result"] = {
+            "clear": not matches,
+            "matches": matches,
+        }
+        st.session_state["scan_approved"] = False
+
+    result = st.session_state["scan_result"]
+    if result is not None:
+        if result["clear"]:
+            st.success("No demo markers matched. This is not a real safety verdict.")
+            if st.session_state["scan_approved"]:
+                st.success("Approved by you for this demo.")
+            elif st.button("Confirm and approve"):
+                st.session_state["scan_approved"] = True
+                st.success("Approved by you for this demo.")
+        else:
+            st.error(f"Demo marker(s) matched: {', '.join(result['matches'])}.")
+            st.caption("Decline this sample, edit it, and scan again to retry.")
+
+        if st.button("Decline current result"):
+            st.session_state["scan_approved"] = False
+            st.session_state["scan_result"] = None
+            st.info("Declined. Edit the sample and run another demo scan.")
+
+
+def page_locations() -> None:
+    st.title("Find and share locations")
+    search = st.text_input("Search sample locations", placeholder="Try Tokyo or London")
+    matches = [
+        place for place in SAMPLE_LOCATIONS if search.casefold() in place.casefold()
+    ]
+    if matches:
+        st.write("Sample search results")
+        st.write(", ".join(matches))
+    else:
+        st.info("No sample locations match that search.")
+
+    st.subheader("Optional location sharing")
+    st.caption(
+        "This prototype does not read your device location or send data anywhere. "
+        "Enter a location label manually to demonstrate sharing controls."
+    )
+    with st.form("location_share_form"):
+        location_label = st.text_input(
+            "Location label to share", placeholder="City or place"
+        )
+        recipient = st.text_input(
+            "Share with (demo name)", placeholder="Friend or contact"
+        )
+        share = st.form_submit_button("Share this label")
+
+    if share:
+        if not location_label.strip() or not recipient.strip():
+            st.warning("Enter both a location label and a demo recipient.")
+        else:
+            st.session_state["location_sharing"] = True
+            st.session_state["shared_location"] = location_label.strip()
+            st.session_state["shared_with"] = recipient.strip()
+            st.success(
+                f"Demo sharing is on for {location_label.strip()} with "
+                f"{recipient.strip()}. Nothing was transmitted."
+            )
+
+    if st.session_state["location_sharing"]:
+        st.info(
+            f"Currently marked as shared: {st.session_state['shared_location']} "
+            f"with {st.session_state['shared_with']} (demo only)."
+        )
+        if st.button("Hide my location / stop sharing"):
+            st.session_state["location_sharing"] = False
+            st.session_state["shared_location"] = ""
+            st.session_state["shared_with"] = ""
+            st.success("Sharing is off and the demo location label was cleared.")
+
+
+def page_wallet() -> None:
+    st.title("Multi-currency demo wallet")
+    st.warning(
+        "Fictional balances only. Deposits, transfers, and withdrawals are simulated."
+    )
+    st.subheader("Balances")
+    columns = st.columns(3)
+    for index, currency in enumerate(CURRENCIES):
+        columns[index % len(columns)].metric(
+            currency, f"{st.session_state['balances'][currency]:,.2f}"
+        )
+
+    with st.form("wallet_transaction_form"):
+        kind = st.selectbox("Action", ("Deposit", "Transfer", "Withdraw"))
+        currency = st.selectbox("Currency", CURRENCIES)
+        amount_value = st.number_input(
+            "Amount", min_value=0.0, step=1.0, format="%.2f"
+        )
+        destination = st.text_input(
+            "Demo destination",
+            placeholder="Recipient, bank, or wallet label (demo only)",
+        )
+        if kind == "Deposit":
+            st.caption("The destination field is ignored for demo deposits.")
+        submitted = st.form_submit_button(f"Simulate {kind.lower()}")
+
+    if submitted:
+        if amount_value <= 0:
+            st.error("Enter an amount greater than zero.")
+        elif kind != "Deposit" and not destination.strip():
+            st.error("Enter a demo destination.")
+        else:
+            try:
+                amount = Decimal(str(amount_value)).quantize(Decimal("0.01"))
+                record_transaction(kind, currency, amount, destination.strip())
+            except (InvalidOperation, ValueError) as error:
+                st.error(str(error))
+            else:
+                st.success(
+                    f"Demo {kind.lower()} of {amount:,.2f} {currency} recorded. "
+                    "No money moved."
+                )
+
+    st.subheader("Recent demo activity")
+    if st.session_state["transactions"]:
+        for item in st.session_state["transactions"][:10]:
+            target = f" — {item['destination']}" if item["destination"] else ""
+            st.write(
+                f"{item['kind']}: {item['amount']:,.2f} {item['currency']}{target}"
+            )
+    else:
+        st.write("No demo transactions yet.")
+
+    render_assistant("wallet")
+
+
+def page_tracker() -> None:
+    st.title("Tracker")
+    with st.form("tracker_add_form"):
+        title = st.text_input("New item", placeholder="Add a thing to track")
+        submitted = st.form_submit_button("Add item")
+
+    if submitted:
+        if title.strip():
+            st.session_state["tracker_items"].append(
+                {"title": title.strip(), "done": False}
+            )
+            st.success("Item added.")
+        else:
+            st.warning("Enter an item first.")
+
+    if not st.session_state["tracker_items"]:
+        st.write("Nothing to track yet.")
+
+    for index, item in enumerate(st.session_state["tracker_items"]):
+        label = f"[{'done' if item['done'] else ' '}] {item['title']}"
+        first, second = st.columns([4, 1])
+        first.write(label)
+
+        if not item["done"] and second.button("Done", key=f"tracker_done_{index}"):
+            item["done"] = True
+            st.rerun()
+
+        if second.button("Remove", key=f"tracker_remove_{index}"):
+            st.session_state["tracker_items"].pop(index)
+            st.rerun()
+
+
+def page_settings() -> None:
+    st.title("Settings and updates")
+    st.caption(f"Prototype version: {APP_VERSION}")
+
+    st.session_state["auto_update_checks"] = st.toggle(
+        "Check for updates automatically",
+        value=st.session_state["auto_update_checks"],
+    )
+    st.session_state["upgrade_notifications"] = st.toggle(
+        "Notify me about upgrades",
+        value=st.session_state["upgrade_notifications"],
+    )
+
+    if st.button("Check for updates now"):
+        st.session_state["latest_update_check"] = "No updates found (demo response)."
+
+    if st.session_state["latest_update_check"]:
+        st.info(st.session_state["latest_update_check"])
+
+    st.caption("Update checks and upgrades are not connected to a server.")
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Personal Dashboard Demo",
+        page_icon="🧭",
+        layout="wide",
+    )
+    init_state()
+    st.sidebar.title("Dashboard")
+    page = st.sidebar.radio(
+        "Go to",
+        ("Overview", "Security", "Locations", "Wallet", "Tracker", "Settings"),
+    )
+
+    pages = {
+        "Overview": page_overview,
+        "Security": page_security,
+        "Locations": page_locations,
+        "Wallet": page_wallet,
+        "Tracker": page_tracker,
+        "Settings": page_settings,
+    }
+    pages[page]()
+
+
+if __name__ == "__main__":
+    main()"+"new file",
+  <!DOCTYPE html>
+<html>
+<head>
+<title>My Personal Website</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body { font-family: Arial; margin: 0; background: #f4f4f4; text-align: center; }
+.header { background: #007bff; color: white; padding: 40px 20px; }
+.header img { width: 120px; height: 120px; border-radius: 50%; border: 3px solid white; }
+.box { background: white; margin: 20px; padding: 20px; border-radius: 10px; }
+button { background: #007bff; color: white; padding: 10px 20px; border: none; border-radius: 5px; }
+a { color: #007bff; text-decoration: none; }
+</style>
+</head>
+<body>
+
+<div class="header">
+<img src="https://via.placeholder.com/120" alt="My Photo">
+<h1>Your Name Here</h1>
+<p>Computer Science Student | Kano, Nigeria</p>
+<p>Welcome to my personal website</p>
+</div>
+
+<div class="box">
+<h2>About Me</h2>
+<p>Hello! My name is Your Name. I am a Computer Science student from Kano, Nigeria. I love building websites and learning programming.</p>
+</div>
+
+<div class="box">
+<h2>My Skills</h2>
+<p>✅ HTML & CSS</p>
+<p>✅ Python</p>
+<p>✅ GitHub</p>
+<p>✅ Web Design</p>
+</div>
+
+<div class="box">
+<h2>My Projects</h2>
+<p>1. My First Website</p>
+<p>2. My Portfolio Website</p>
+<p>3. Coming Soon...</p>
+</div>
+
+<div class="box">
+<h2>Contact Me</h2>
+<p>Email: yourname@gmail.com</p>
+<p>GitHub: github.com/yourusername</p>
+<br>
+<button>Contact Me</button>
+</div>
+
+<p>© 2026 Your Name. All rights reserved.</p>
+
+</body>
+</html>,"+",
+<!DOCTYPE html>
+<html>
+<head>
+<title>Imam - Personal Website</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body { font-family: Arial; margin: 0; background: #f0f2f5; text-align: center; }
+.header { background: linear-gradient(135deg, #0a3d62, #007bff); color: white; padding: 35px 20px; }
+.header img { width: 110px; height: 110px; border-radius: 50%; border: 3px solid white; }
+.menu { background: white; padding: 12px; }
+.menu a { margin: 8px; color: #007bff; font-weight: bold; text-decoration: none; }
+.box { background: white; margin: 20px; padding: 20px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+.label { display: inline-block; background: #007bff; color: white; padding: 5px 12px; margin: 4px; border-radius: 20px; font-size: 13px; }
+.label2 { display: inline-block; background: #ffcc00; color: black; padding: 5px 12px; margin: 4px; border-radius: 20px; font-size: 13px; }
+.google-btn { background: white; color: black; border: 1px solid #ccc; padding: 12px 20px; border-radius: 25px; font-size: 16px; font-weight: bold; }
+.blue-btn { background: #007bff; color: white; padding: 12px 25px; border: none; border-radius: 25px; font-size: 16px; }
+.green-btn { background: #28a745; color: white; padding: 12px 25px; border: none; border-radius: 25px; font-size: 16px; }
+input { padding: 10px; width: 80%; margin: 5px; border-radius: 10px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+
+<div class="header">
+<img src="https://via.placeholder.com/110" alt="Imam">
+<h1>Imam</h1>
+<p>Computer Science Student | Kano, Nigeria</p>
+<span class="label">WEB DESIGNER</span>
+<span class="label2">DEVELOPER</span>
+<span class="label">PORTFOLIO</span>
+</div>
+
+<div class="menu">
+<a href="#design">🎨 DESIGN</a>
+<a href="#updates">🔔 UPDATES</a>
+<a href="#settings">⚙️ SETTINGS</a>
+<a href="#login">🔐 SIGN IN</a>
+</div>
+
+<!-- DESIGN -->
+<div class="box" id="design">
+<h2>🎨 DESIGN</h2>
+<p>Welcome to Imam's upgraded personal website. New design, faster, cleaner.</p>
+</div>
+
+<!-- UPDATES -->
+<div class="box" id="updates">
+<h2>🔔 UPDATES</h2>
+<p>✅ UPGRADED: New Design for Imam</p>
+<p>✅ ADDED: Sign in with Gmail</p>
+<p>✅ ADDED: Security Protection</p>
+</div>
+
+<!-- SIGN IN WITH GMAIL -->
+<div class="box" id="login">
+<h2>🔐 Sign In</h2>
+<p>Sign in securely with your Gmail / Google account.</p>
+<input type="email" placeholder="Enter your Gmail"><br>
+<input type="password" placeholder="Enter Password"><br><br>
+<!-- This button opens Google Sign In -->
+<a href="https://accounts.google.com/signin" target="_blank">
+<button class="google-btn">G Sign in with Google / Gmail</button>
+</a>
+<br><br>
+<button class="blue-btn">Sign In</button>
+<p style="font-size:12px; color:grey;">🔒 Your password is safe. We use Google Secure Sign In.</p>
+</div>
+
+<!-- SECURITY -->
+<div class="box">
+<h2>🛡️ Security</h2>
+<p>✔ Secure Connection (HTTPS)</p>
+<p>✔ Google Sign In Protection</p>
+<p>✔ No password saved on this site</p>
+<p>✔ Private & Safe</p>
+</div>
+
+<!-- OPEN IN GOOGLE / CHROME -->
+<div class="box" id="settings">
+<h2>⚙️ SETTINGS - Open Web</h2>
+<p>Open this website in Google / Chrome for best experience.</p>
+<a href="https://www.google.com" target="_blank">
+<button class="green-btn">Open in Google / Chrome</button>
+</a>
+<br><br>
+<a href="https://www.google.com/search?q=Imam+Personal+Website" target="_blank">
+<button class="blue-btn">Search Imam on Google</button>
+</a>
+</div>
+
+<div class="box">
+<h2>Contact Imam</h2>
+<p>Email: imam@gmail.com</p>
+<p>Location: Kano, Nigeria</p>
+</div>
+
+<p>© 2026 Imam. All rights reserved.</p>
+
+</body>
+</html>
