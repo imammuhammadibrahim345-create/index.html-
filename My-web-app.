@@ -1,0 +1,83 @@
+mkdir my-web-app
+cd my-web-app
+mkdir static templates
+touch app.py requirements.txt .env.example readme.txt templates/index.html static/style.css
+# Create the virtual environment
+python -m venv venv
+
+# Activate it (Mac/Linux):
+source venv/bin/activate
+
+# Activate it (Windows):
+venv\Scripts\activate
+Flask==3.1.0
+python-dotenv==1.0.1
+pip install -r requirements.txt
+SECRET_KEY=your-secret-key-here
+FLASK_DEBUG=True
+cp .env.example .env
+import os
+from flask import Flask, render_template, jsonify
+from dotenv import load_dotenv
+
+# Load variables from .env
+load_dotenv()
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'fallback-secret-key')
+
+@app.route('/')
+def home():
+    return render_template('index.html')
+
+@app.route('/api/status')
+def status():
+    return jsonify({"status": "running", "message": "Backend is connected!"})
+
+if __name__ == '__main__':
+    debug_mode = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'
+    app.run(debug=debug_mode)
+body {
+    font-family: Arial, sans-serif;
+    margin: 40px;
+    background-color: #f4f4f9;
+    color: #333;
+}
+button {
+    padding: 10px 15px;
+    font-size: 16px;
+    cursor: pointer;
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>My Python Web App</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <h1>Welcome to Your Web App</h1>
+    <button onclick="checkStatus()">Test Backend Connection</button>
+    <p id="response"></p>
+
+    <script>
+        async function checkStatus() {
+            const res = await fetch('/api/status');
+            const data = await res.json();
+            document.getElementById('response').innerText = data.message;
+        }
+    </script>
+</body>
+</html>
+My Python Web App
+=================
+
+Setup Instructions:
+1. Create a virtual environment: python -m venv venv
+2. Activate it: source venv/bin/activate (or venv\Scripts\activate on Windows)
+3. Install dependencies: pip install -r requirements.txt
+4. Copy .env.example to .env and fill in your secrets.
+5. Run the app: python app.py
+python app.py
+
+
